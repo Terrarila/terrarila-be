@@ -7,3 +7,10 @@ export class MaterialsQuery extends PageQuery {
   @Matches(/^[a-z][a-z0-9-]{0,39}$/)
   category?: string;
 }
+
+export class PortfolioQuery extends PageQuery {
+  @ApiPropertyOptional({ description: 'Portfolio category slug' })
+  @IsOptional()
+  @Matches(/^[a-z0-9][a-z0-9-]{0,119}$/)
+  category?: string;
+}

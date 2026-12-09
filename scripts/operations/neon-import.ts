@@ -13,6 +13,7 @@ export class ImportError extends Error {}
 // statement so the self-referencing size/shape FK is checked together.
 const tables = [
   'material_categories',
+  'portfolio_categories',
   'users',
   'admin_credentials',
   'materials',
@@ -61,13 +62,13 @@ async function describe(client: ImportClient, label: 'SOURCE' | 'TARGET') {
   const expected = [...tables, ...skipped, 'schema_migrations'].sort();
   if (JSON.stringify(names) !== JSON.stringify(expected))
     throw new ImportError(
-      `${label} public tables differ. Missing: ${expected.filter((name) => !names.includes(name)).join(', ') || 'none'}. Unexpected: ${names.filter((name) => !expected.includes(name)).join(', ') || 'none'}. Apply migrations through 021 to ${label} first.`,
+      `${label} public tables differ. Missing: ${expected.filter((name) => !names.includes(name)).join(', ') || 'none'}. Unexpected: ${names.filter((name) => !expected.includes(name)).join(', ') || 'none'}. Apply migrations through 022 to ${label} first.`,
     );
   const migrations = (
     await client.query('SELECT name,checksum FROM public.schema_migrations ORDER BY name')
   ).rows;
-  if (migrations.length !== 21 || migrations.at(-1)?.name !== '021_material_purchase_price.sql')
-    throw new ImportError(`${label} must have migrations 001 through 021.`);
+  if (migrations.length !== 22 || migrations.at(-1)?.name !== '022_portfolio_categories.sql')
+    throw new ImportError(`${label} must have migrations 001 through 022.`);
   const columns = (
     await client.query<{
       table_name: string;
@@ -146,7 +147,7 @@ export async function importNeonData(source: ImportClient, target: ImportClient,
       const sourceRows = await count(source, table);
       const targetRows = await count(target, table);
       summary.push({ table, sourceRows, targetRows });
-      if (table !== 'pricing_policy' && targetRows !== 0)
+      if (table !== 'pricing_policy' && table !== 'portfolio_categories' && targetRows !== 0)
         throw new ImportError(
           `Target table ${table} contains data; no merge or overwrite is allowed.`,
         );
@@ -161,6 +162,33 @@ export async function importNeonData(source: ImportClient, target: ImportClient,
         throw new ImportError('Import exceeds 64 MiB; use a reviewed bulk migration.');
       snapshots.set(table, rows);
     }
+    const targetCategories = (await readRows(target, 'portfolio_categories')).map(
+      (text) => JSON.parse(text) as Record<string, unknown>,
+    );
+    const defaults = [
+      ['vertical-rectangle', 'Bể hình chữ nhật đứng'],
+      ['horizontal-rectangle', 'Bể hình chữ nhật ngang'],
+      ['cubic', 'Bể vuông cubic'],
+      ['mini', 'Bể mini'],
+    ];
+    if (
+      targetCategories.length &&
+      (targetCategories.length !== 4 ||
+        targetCategories.some(
+          (row) =>
+            !defaults.some(
+              ([slug, name], index) =>
+                row.slug === slug &&
+                row.name === name &&
+                row.sort_order === index &&
+                row.revision === 1 &&
+                row.id === `a5ac0000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+            ),
+        ))
+    )
+      throw new ImportError(
+        'Target Portfolio categories differ from migration defaults; no overwrite is allowed.',
+      );
     if (snapshots.get('pricing_policy')?.length !== 1)
       throw new ImportError('Source must contain exactly one pricing policy.');
     const targetPricing = await readRows(target, 'pricing_policy');
@@ -192,6 +220,7 @@ export async function importNeonData(source: ImportClient, target: ImportClient,
     if (apply) {
       // This is the only replaced row, and it was verified as migration defaults.
       await target.query('DELETE FROM public.pricing_policy WHERE singleton=true');
+      await target.query('DELETE FROM public.portfolio_categories');
       for (const table of tables) {
         const rows = snapshots.get(table)!;
         if (!rows.length) continue;

@@ -1,3 +1,5 @@
+import { AdminPortfolioCategoriesController } from './admin/portfolio-categories.controller.js';
+import { PortfolioCategoriesService } from './catalog/portfolio-categories.service.js';
 import { Operations } from './common/operations.js';
 import { PublicRateLimit } from './common/public-rate-limit.js';
 import { FeedbackController, AdminFeedbackController } from './feedback/feedback.controller.js';
@@ -49,6 +51,7 @@ import type { AppConfig } from './common/config.js';
 @Module({
   imports: [DatabaseModule],
   controllers: [
+    AdminPortfolioCategoriesController,
     PortfolioRecipesController,
     NotificationsController,
     FeedbackController,
@@ -70,6 +73,7 @@ import type { AppConfig } from './common/config.js';
     PublicPricingController,
   ],
   providers: [
+    PortfolioCategoriesService,
     PortfolioRecipesService,
     NotificationsService,
     { provide: NOTIFICATION_MAILER, useClass: MailgunMailer },

@@ -3,7 +3,7 @@ import { DatabaseService } from '../database/database.service.js';
 import type { SqlClient } from '../database/database.service.js';
 import { decodeCursor, pageResult } from '../common/pagination.js';
 import type { PageQuery } from '../common/pagination.js';
-import type { MaterialsQuery } from './catalog.dto.js';
+import type { PortfolioQuery, MaterialsQuery } from './catalog.dto.js';
 
 export type MaterialRow = {
   id: string;
@@ -44,6 +44,7 @@ export type PresetRow = {
   materialIds: string[];
   enabled?: boolean;
 };
+const portfolioCategoryColumns = `portfolio_category_id AS "categoryId",(SELECT jsonb_build_object('id',pc.id,'slug',pc.slug,'name',pc.name,'sortOrder',pc.sort_order) FROM portfolio_categories pc WHERE pc.id=catalog_item.portfolio_category_id) AS category`;
 const materialColumns = `m.id,m.legacy_id AS "legacyId",m.slug,c.code AS category,m.name,m.description,
   m.image_url AS "imageUrl",m.price_vnd AS "priceVnd",m.unit,m.availability,m.published,m.sort_order AS "sortOrder",m.revision,
   m.parent_material_id AS "parentMaterialId",m.size_label AS "sizeLabel",
@@ -89,7 +90,11 @@ export class CatalogRepository {
       )
     ).rows;
   }
-  async products(query: PageQuery, kind: 'products' | 'portfolio_entries', includeDraft = false) {
+  async products(
+    query: PortfolioQuery,
+    kind: 'products' | 'portfolio_entries',
+    includeDraft = false,
+  ) {
     const cursor = decodeCursor(query.cursor);
     // Published products appear directly in portfolio: no copied rows can drift or duplicate.
     // Only this closed internal union selects SQL; never interpolate request input.
@@ -97,23 +102,30 @@ export class CatalogRepository {
       kind === 'products'
         ? 'products'
         : `(
-      SELECT id,slug,name,description,images,sort_order,published,revision,
+      SELECT id,slug,name,description,images,sort_order,published,revision,portfolio_category_id,
         NULL::text AS highlight_image_url,NULL::uuid AS source_product_id
       FROM portfolio_entries
       UNION ALL
-      SELECT id,slug,name,description,images,sort_order,published,revision,
+      SELECT id,slug,name,description,images,sort_order,published,revision,portfolio_category_id,
         highlight_image_url,id AS source_product_id
       FROM products WHERE published AND show_in_portfolio
-    ) AS portfolio`;
+     )`;
     const price =
       kind === 'products'
         ? ',price_vnd AS "priceVnd",availability,highlight_image_url AS "highlightImageUrl",show_in_portfolio AS "showInPortfolio"'
         : ',highlight_image_url AS "highlightImageUrl",source_product_id AS "sourceProductId"';
     const rows = (
       await this.db.query<{ id: string; sortOrder: number }>(
-        `SELECT id,slug,name,description,images,sort_order AS "sortOrder",published,revision${price} FROM ${source} WHERE (published OR $4)
+        `SELECT id,slug,name,description,images,sort_order AS "sortOrder",published,revision,${portfolioCategoryColumns}${price} FROM ${source} catalog_item WHERE (published OR $4)
+      AND ($5::text IS NULL OR portfolio_category_id=(SELECT id FROM portfolio_categories WHERE slug=$5))
       AND ($1::int IS NULL OR (sort_order,id)>($1::int,$2::uuid)) ORDER BY sort_order,id LIMIT $3`,
-        [cursor?.sortOrder ?? null, cursor?.id ?? null, query.limit + 1, includeDraft],
+        [
+          cursor?.sortOrder ?? null,
+          cursor?.id ?? null,
+          query.limit + 1,
+          includeDraft,
+          query.category ?? null,
+        ],
       )
     ).rows;
     return pageResult(rows, query.limit);
@@ -141,29 +153,31 @@ export class CatalogRepository {
     ).rows;
     return pageResult(rows, query.limit);
   }
-  async portfolioTemplates(query: PageQuery) {
+  async portfolioTemplates(query: PortfolioQuery) {
     const cursor = decodeCursor(query.cursor);
     const rows = (
       await this.db.query<PresetRow>(
         `WITH sources AS (
-      SELECT id,slug,name,description,images,sort_order,'portfolio' AS kind FROM portfolio_entries WHERE published
+      SELECT id,slug,name,description,images,sort_order,portfolio_category_id,'portfolio' AS kind FROM portfolio_entries WHERE published
       UNION ALL
-      SELECT id,slug,name,description,images,sort_order,'product' AS kind FROM products WHERE published AND show_in_portfolio
+      SELECT id,slug,name,description,images,sort_order,portfolio_category_id,'product' AS kind FROM products WHERE published AND show_in_portfolio
     ) SELECT s.id,s.slug,s.name,s.description,COALESCE(s.images->0->>'url','') AS "imageUrl",
+      s.portfolio_category_id AS "categoryId",(SELECT jsonb_build_object('id',c.id,'slug',c.slug,'name',c.name,'sortOrder',c.sort_order) FROM portfolio_categories c WHERE c.id=s.portfolio_category_id) AS category,
       false AS "isDemo",s.sort_order AS "sortOrder",COALESCE(p.published,false) AS enabled,
       ARRAY(SELECT material_id FROM design_preset_materials WHERE preset_id=p.id ORDER BY material_id) AS "materialIds"
       FROM sources s LEFT JOIN design_presets p ON
         (s.kind='product' AND p.source_product_id=s.id) OR (s.kind='portfolio' AND p.source_portfolio_id=s.id)
       WHERE ($1::int IS NULL OR (s.sort_order,s.id)>($1::int,$2::uuid))
+      AND ($4::text IS NULL OR s.portfolio_category_id=(SELECT id FROM portfolio_categories WHERE slug=$4))
       ORDER BY s.sort_order,s.id LIMIT $3`,
-        [cursor?.sortOrder ?? null, cursor?.id ?? null, query.limit + 1],
+        [cursor?.sortOrder ?? null, cursor?.id ?? null, query.limit + 1, query.category ?? null],
       )
     ).rows;
     return pageResult(rows, query.limit);
   }
   async product(slug: string) {
     const result = await this.db.query(
-      `SELECT id,slug,name,description,images,price_vnd AS "priceVnd",availability,highlight_image_url AS "highlightImageUrl" FROM products WHERE slug=$1 AND published`,
+      `SELECT id,slug,name,description,images,price_vnd AS "priceVnd",availability,highlight_image_url AS "highlightImageUrl",${portfolioCategoryColumns} FROM products catalog_item WHERE slug=$1 AND published`,
       [slug],
     );
     if (!result.rows[0]) throw new NotFoundException('Product not found');

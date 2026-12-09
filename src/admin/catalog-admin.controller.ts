@@ -31,6 +31,7 @@ import {
   IsBoolean,
   IsIn,
   IsInt,
+  IsUUID,
   IsOptional,
   IsString,
   Matches,
@@ -67,6 +68,10 @@ export class ImageAssetDto {
   @ApiProperty() @IsString() @MaxLength(200) alt!: string;
 }
 export class PortfolioDto {
+  @ApiPropertyOptional({ type: String, nullable: true })
+  @IsOptional()
+  @IsUUID()
+  categoryId?: string | null;
   @ApiProperty() @IsString() @MinLength(1) @MaxLength(120) name!: string;
   @ApiProperty() @Matches(/^[a-z0-9][a-z0-9-]{0,119}$/) slug!: string;
   @ApiPropertyOptional()

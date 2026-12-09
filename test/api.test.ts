@@ -2339,3 +2339,135 @@ test('feedback write limits persist across instances and expired buckets can be 
   await sql.query("UPDATE public_request_limits SET expires_at=now()-interval '1 second'");
   await submit().expect(201);
 });
+
+test('Portfolio categories enforce admin access, revision checks, foreign keys and synced public filtering', async () => {
+  const admin = await login(true);
+  const customer = await login();
+  const categories = (await request(server()).get('/v1/portfolio-categories').expect(200)).body;
+  assert.deepEqual(
+    categories.map((c: { name: string }) => c.name),
+    ['Bể hình chữ nhật đứng', 'Bể hình chữ nhật ngang', 'Bể vuông cubic', 'Bể mini'],
+  );
+  const base = '/v1/admin/portfolio-categories';
+  const input = { name: 'Category test', slug: 'category-test', sortOrder: 10 };
+  await request(server()).post(base).send(input).expect(401);
+  await request(server()).get(base).auth(customer.token, { type: 'bearer' }).expect(403);
+  await request(server())
+    .post(base)
+    .auth(customer.token, { type: 'bearer' })
+    .send(input)
+    .expect(403);
+  await request(server())
+    .post(base)
+    .auth(admin.token, { type: 'bearer' })
+    .send({ ...input, name: '   ' })
+    .expect(400);
+  const category = (
+    await request(server()).post(base).auth(admin.token, { type: 'bearer' }).send(input).expect(201)
+  ).body;
+  const write = (method: 'patch' | 'delete', body?: object, revision = '1') => {
+    const path = `${base}/${category.id}`;
+    const call =
+      method === 'patch' ? request(server()).patch(path) : request(server()).delete(path);
+    return call.auth(admin.token, { type: 'bearer' }).set('If-Match', revision).send(body);
+  };
+  let productId: string | undefined, entryId: string | undefined;
+  try {
+    await request(server())
+      .post(base)
+      .auth(admin.token, { type: 'bearer' })
+      .send(input)
+      .expect(409);
+    await write('patch', { name: 'Updated category' }).expect(200);
+    await write('patch', { name: 'Stale write' }).expect(409);
+    await write('patch', { name: null }, '2').expect(400);
+    const productInput = {
+      name: 'Category source product',
+      slug: 'category-source-product',
+      images: [{ url: '/assets/source.webp', alt: '' }],
+      published: true,
+      categoryId: category.id,
+    };
+    const create = (path: string, body: object) =>
+      request(server()).post(`/v1/admin/${path}`).auth(admin.token, { type: 'bearer' }).send(body);
+    await create('products', { ...productInput, categoryId: randomUUID() }).expect(400);
+    productId = (await create('products', productInput).expect(201)).body.id;
+    entryId = (
+      await create('portfolio', {
+        ...productInput,
+        name: 'Manual category entry',
+        slug: 'category-manual-entry',
+      }).expect(201)
+    ).body.id;
+    const first = await request(server())
+      .get('/v1/portfolio?category=category-test&limit=1')
+      .expect(200);
+    assert.equal(first.body.items.length, 1);
+    assert.ok(first.body.nextCursor);
+    const second = await request(server())
+      .get(
+        `/v1/portfolio?category=category-test&limit=1&cursor=${encodeURIComponent(first.body.nextCursor)}`,
+      )
+      .expect(200);
+    assert.equal(second.body.items.length, 1);
+    assert.equal(second.body.nextCursor, null);
+    assert.notEqual(first.body.items[0].id, second.body.items[0].id);
+    for (const item of [...first.body.items, ...second.body.items]) {
+      assert.equal(item.categoryId, category.id);
+      assert.equal(item.category.name, 'Updated category');
+    }
+    const templates = (
+      await request(server())
+        .get('/v1/portfolio-templates?category=category-test&limit=100')
+        .expect(200)
+    ).body.items;
+    assert.equal(templates.length, 2);
+    assert.equal(templates[0].category.id, category.id);
+    assert.equal(
+      (await request(server()).get('/v1/portfolio?category=no-such-category').expect(200)).body
+        .items.length,
+      0,
+    );
+    const blocked = await write('delete', undefined, '2').expect(409);
+    assert.equal(blocked.body.code, 'CATEGORY_IN_USE');
+    await request(server())
+      .patch(`/v1/admin/products/${productId}`)
+      .auth(admin.token, { type: 'bearer' })
+      .set('If-Match', '1')
+      .send({ categoryId: categories[0].id })
+      .expect(200);
+    const synced = (
+      await request(server()).get('/v1/portfolio?limit=100').expect(200)
+    ).body.items.find((x: { id: string }) => x.id === productId);
+    assert.equal(synced.category.id, categories[0].id);
+    assert.equal(
+      (await request(server()).get(`/v1/products/${productInput.slug}`).expect(200)).body.category
+        .id,
+      categories[0].id,
+    );
+    await request(server())
+      .patch(`/v1/admin/portfolio/${entryId}`)
+      .auth(admin.token, { type: 'bearer' })
+      .set('If-Match', '1')
+      .send({ categoryId: null })
+      .expect(200);
+    await write('delete', undefined, '2').expect(200);
+    const log = (
+      await sql.query('SELECT action FROM admin_audit_log WHERE entity_id=$1 ORDER BY created_at', [
+        category.id,
+      ])
+    ).rows;
+    assert.deepEqual(
+      log.map((row) => row.action),
+      [
+        'portfolio_categories.created',
+        'portfolio_categories.updated',
+        'portfolio_categories.deleted',
+      ],
+    );
+  } finally {
+    if (productId) await sql.query('DELETE FROM products WHERE id=$1', [productId]);
+    if (entryId) await sql.query('DELETE FROM portfolio_entries WHERE id=$1', [entryId]);
+    await sql.query('DELETE FROM portfolio_categories WHERE id=$1', [category.id]);
+  }
+});

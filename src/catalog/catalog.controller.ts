@@ -11,15 +11,25 @@ import {
 import { validateMaterialSelection } from '../configuration/configuration.service.js';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { PageQuery } from '../common/pagination.js';
+import { PortfolioCategoriesService } from './portfolio-categories.service.js';
 import { CatalogRepository } from './catalog.repository.js';
 import type { PresetRow } from './catalog.repository.js';
-import { MaterialsQuery } from './catalog.dto.js';
+import { PortfolioQuery, MaterialsQuery } from './catalog.dto.js';
 
 const CACHE = 'public, max-age=0, s-maxage=60, stale-while-revalidate=300';
 @ApiTags('Catalog')
 @Controller('v1')
 export class CatalogController {
-  constructor(@Inject(CatalogRepository) private readonly catalog: CatalogRepository) {}
+  constructor(
+    @Inject(CatalogRepository) private readonly catalog: CatalogRepository,
+    @Inject(PortfolioCategoriesService)
+    private readonly portfolioCategories: PortfolioCategoriesService,
+  ) {}
+  @Get('portfolio-categories')
+  @Header('Cache-Control', CACHE)
+  categoriesForPortfolio() {
+    return this.portfolioCategories.list();
+  }
   @Get('material-categories')
   @Header('Cache-Control', CACHE)
   @ApiOperation({
@@ -49,7 +59,7 @@ export class CatalogController {
     summary:
       'Live published Portfolio items with explicitly configured material recipes; never infer a recipe from an image.',
   })
-  async portfolioTemplates(@Query() query: PageQuery) {
+  async portfolioTemplates(@Query() query: PortfolioQuery) {
     return this.expandPresets(await this.catalog.portfolioTemplates(query), false);
   }
   private async expandPresets<T extends PresetRow>(
@@ -95,7 +105,7 @@ export class CatalogController {
   }
   @Get('portfolio')
   @Header('Cache-Control', CACHE)
-  portfolio(@Query() query: PageQuery) {
+  portfolio(@Query() query: PortfolioQuery) {
     return this.catalog.products(query, 'portfolio_entries');
   }
   @Get('content/about')

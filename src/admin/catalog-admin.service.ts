@@ -16,6 +16,7 @@ const fields = {
     sortOrder: 'sort_order',
   },
   products: {
+    categoryId: 'portfolio_category_id',
     showInPortfolio: 'show_in_portfolio',
     highlightImageUrl: 'highlight_image_url',
     name: 'name',
@@ -28,6 +29,7 @@ const fields = {
     sortOrder: 'sort_order',
   },
   portfolio_entries: {
+    categoryId: 'portfolio_category_id',
     name: 'name',
     description: 'description',
     slug: 'slug',
@@ -39,6 +41,7 @@ const fields = {
 export type CatalogEntity = keyof typeof fields;
 export function catalogWriteError(error: unknown): never {
   const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : null;
+  if (code === '23503') throw new BadRequestException('Category does not exist');
   if (code === '23505') throw new ConflictException('Duplicate slug or catalog identifier');
   if (code === '23514' || code === '23502')
     throw new BadRequestException(
@@ -144,6 +147,7 @@ export class CatalogAdminService {
   async create(
     table: 'products' | 'portfolio_entries',
     input: {
+      categoryId?: string | null;
       slug: string;
       name: string;
       description?: string;
@@ -166,12 +170,13 @@ export class CatalogAdminService {
           JSON.stringify(input.images),
           input.published ?? false,
           input.sortOrder ?? 0,
+          input.categoryId ?? null,
         ];
         const extra =
           table === 'products'
             ? ',price_vnd,availability,highlight_image_url,show_in_portfolio'
             : '';
-        const placeholders = table === 'products' ? ',$7,$8,$9,$10' : '';
+        const placeholders = table === 'products' ? ',$8,$9,$10,$11' : '';
         if (table === 'products')
           values.push(
             input.priceVnd ?? null,
@@ -181,7 +186,7 @@ export class CatalogAdminService {
           );
         const row = (
           await client.query(
-            `INSERT INTO ${table}(slug,name,description,images,published,sort_order${extra}) VALUES($1,$2,$3,$4::jsonb,$5,$6${placeholders}) RETURNING id,revision`,
+            `INSERT INTO ${table}(slug,name,description,images,published,sort_order,portfolio_category_id${extra}) VALUES($1,$2,$3,$4::jsonb,$5,$6,$7${placeholders}) RETURNING id,revision`,
             values,
           )
         ).rows[0]!;
