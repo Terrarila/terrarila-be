@@ -1,8 +1,11 @@
+import { isPasswordHash } from './password.js';
 import type { SqlClient } from '../database/database.service.js';
 import { tokenHash } from './auth.service.js';
 
 // Caller must wrap in a transaction. Also used by the CLI and integration tests.
 export async function saveAdminPassword(client: SqlClient, email: string, hash: string) {
+  if (!isPasswordHash(hash))
+    throw new Error('Admin credentials require a valid scrypt password hash');
   // Serialize provisioning/reset for the same local login, including first creation.
   await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`admin-password:${email}`]);
   let user = (

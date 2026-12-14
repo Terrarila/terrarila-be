@@ -16,8 +16,14 @@ export async function hashPassword(password: string) {
   const key = await derive(password, salt);
   return `scrypt$131072$8$1$${salt.toString('hex')}$${key.toString('hex')}`;
 }
+export function isPasswordHash(encoded: unknown): encoded is string {
+  return (
+    typeof encoded === 'string' &&
+    /^scrypt\$131072\$8\$1\$[a-f0-9]{32}\$[a-f0-9]{128}$/.test(encoded)
+  );
+}
 export async function verifyPassword(password: string, encoded: string | null) {
-  const valid = encoded && /^scrypt\$131072\$8\$1\$[a-f0-9]{32}\$[a-f0-9]{128}$/.test(encoded);
+  const valid = isPasswordHash(encoded);
   const parts = valid ? encoded.split('$') : null;
   // Missing accounts take the same expensive derivation path.
   const salt = parts ? Buffer.from(parts[4]!, 'hex') : Buffer.alloc(16);

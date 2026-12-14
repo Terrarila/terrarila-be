@@ -81,7 +81,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   const sessionTtlSeconds = Number(env.SESSION_TTL_SECONDS ?? 86400);
   if (!Number.isInteger(sessionTtlSeconds) || sessionTtlSeconds < 300 || sessionTtlSeconds > 604800)
     throw new Error('SESSION_TTL_SECONDS must be 300..604800');
+  const adminSessionTtlSeconds = Number(env.ADMIN_SESSION_TTL_SECONDS ?? 30 * 24 * 60 * 60);
+  if (
+    !Number.isInteger(adminSessionTtlSeconds) ||
+    adminSessionTtlSeconds < 300 ||
+    adminSessionTtlSeconds > 2592000
+  )
+    throw new Error('ADMIN_SESSION_TTL_SECONDS must be 300..2592000');
   return {
+    adminSessionTtlSeconds,
     mailgun: loadMailgunConfig(env),
     environment,
     vercel: Boolean(env.VERCEL),

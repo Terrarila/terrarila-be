@@ -70,7 +70,9 @@ export class AuthService {
       const valid = await verifyPassword(password, credential?.passwordHash ?? null);
       if (!valid || !credential) throw new UnauthorizedException('Invalid email or password');
       const accessToken = randomBytes(32).toString('base64url');
-      const expiresAt = new Date(Date.now() + this.config.sessionTtlSeconds * 1000).toISOString();
+      const expiresAt = new Date(
+        Date.now() + this.config.adminSessionTtlSeconds * 1000,
+      ).toISOString();
       const user = await this.db.transaction(async (client) => {
         // Lock the current credential so a concurrent CLI reset cannot leave an old session valid.
         const row = (
@@ -162,8 +164,8 @@ export class AuthService {
   }
   async authenticate(token: string) {
     if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw new UnauthorizedException('Invalid session');
-    const result = await this.db.query<SessionUser & { sessionId: string }>(
-      `SELECT u.id,u.email,u.username,u.avatar_url AS "avatarUrl",u.role,s.id AS "sessionId" FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now() AND s.revoked_at IS NULL AND u.active`,
+    const result = await this.db.query<SessionUser & { sessionId: string; sessionExpiresAt: Date }>(
+      `SELECT u.id,u.email,u.username,u.avatar_url AS "avatarUrl",u.role,s.id AS "sessionId",s.expires_at AS "sessionExpiresAt" FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now() AND s.revoked_at IS NULL AND u.active`,
       [tokenHash(token)],
     );
     if (!result.rows[0]) throw new UnauthorizedException('Session expired or revoked');

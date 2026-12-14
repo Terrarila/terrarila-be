@@ -1,3 +1,4 @@
+import { AdminGuard } from '../admin/admin.guard.js';
 import { Body, Controller, Get, HttpCode, Inject, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiProperty, ApiTags } from '@nestjs/swagger';
 import { IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
@@ -49,6 +50,11 @@ export class AuthController {
   }
   @Get('me') @ApiBearerAuth() @UseGuards(SessionGuard) me(@Req() req: AuthenticatedRequest) {
     return req.user;
+  }
+  @Get('admin/session') @ApiBearerAuth() @UseGuards(SessionGuard, AdminGuard) adminSession(
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return { user: req.user, expiresAt: new Date(req.sessionExpiresAt).toISOString() };
   }
   @Post('logout') @HttpCode(200) @ApiBearerAuth() @UseGuards(SessionGuard) logout(
     @Req() req: AuthenticatedRequest,

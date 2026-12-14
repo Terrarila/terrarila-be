@@ -2471,3 +2471,69 @@ test('Portfolio categories enforce admin access, revision checks, foreign keys a
     await sql.query('DELETE FROM portfolio_categories WHERE id=$1', [category.id]);
   }
 });
+
+test('admin password sessions last thirty days, resume without exposing secrets, expire and revoke after reset or role changes', async () => {
+  const { hashPassword } = await import('../src/auth/password.js');
+  const { saveAdminPassword } = await import('../src/auth/provision-admin.js');
+  const password = 'Persistent-admin-test-passphrase-2026';
+  const hash = await hashPassword(password);
+  await assert.rejects(
+    sql.transaction!((client) =>
+      saveAdminPassword(client, 'persistent-admin@example.test', password),
+    ),
+    /scrypt/,
+  );
+  await sql.transaction!((client) =>
+    saveAdminPassword(client, 'persistent-admin@example.test', hash),
+  );
+  const start = Date.now();
+  const passwordLogin = () =>
+    request(server())
+      .post('/v1/auth/admin/login')
+      .send({ email: 'persistent-admin@example.test', password });
+  const session = (await passwordLogin().expect(200)).body;
+  assert.ok(Date.parse(session.expiresAt) - start >= 2591990000);
+  assert.ok(Date.parse(session.expiresAt) - start <= 2592010000);
+  const resume = () =>
+    request(server()).get('/v1/auth/admin/session').auth(session.accessToken, { type: 'bearer' });
+  await request(server()).get('/v1/auth/admin/session').expect(401);
+  const customer = await login();
+  await request(server())
+    .get('/v1/auth/admin/session')
+    .auth(customer.token, { type: 'bearer' })
+    .expect(403);
+  const restored = (await resume().expect(200)).body;
+  assert.equal(restored.user.id, session.user.id);
+  assert.equal(restored.expiresAt, session.expiresAt);
+  assert.equal('accessToken' in restored, false);
+  assert.equal('passwordHash' in restored.user, false);
+  const stored = (
+    await sql.query('SELECT token_hash FROM sessions WHERE user_id=$1', [session.user.id])
+  ).rows[0]!;
+  assert.notEqual(stored.token_hash, session.accessToken);
+  assert.match(stored.token_hash as string, /^[a-f0-9]{64}$/);
+  await sql.query('UPDATE users SET role=$2 WHERE id=$1', [session.user.id, 'customer']);
+  await resume().expect(403);
+  await sql.query('UPDATE users SET role=$2 WHERE id=$1', [session.user.id, 'admin']);
+  await sql.query("UPDATE sessions SET expires_at=now()-interval '1 second' WHERE user_id=$1", [
+    session.user.id,
+  ]);
+  await resume().expect(401);
+  const second = (await passwordLogin().expect(200)).body;
+  await sql.transaction!((client) =>
+    saveAdminPassword(client, 'persistent-admin@example.test', hash),
+  );
+  await request(server())
+    .get('/v1/auth/admin/session')
+    .auth(second.accessToken, { type: 'bearer' })
+    .expect(401);
+  const third = (await passwordLogin().expect(200)).body;
+  await request(server())
+    .post('/v1/auth/logout')
+    .auth(third.accessToken, { type: 'bearer' })
+    .expect(200);
+  await request(server())
+    .get('/v1/auth/admin/session')
+    .auth(third.accessToken, { type: 'bearer' })
+    .expect(401);
+});
